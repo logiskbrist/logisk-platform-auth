@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { HandoffError, signHandoff, verifyHandoff } from "./handoff.js";
 import { MemoryNonceCache } from "./nonce.js";
+import { acceptedSecretFor, signingSecretFor } from "./policy.js";
 import { decryptState, encryptState, StateError } from "./state.js";
 import type {
   AuthErrorInfo,
@@ -13,7 +14,7 @@ import type {
 } from "./types.js";
 import {
   defaultPreviewOriginPattern,
-  isAllowedPreviewOrigin,
+  isAllowedTarget,
   safeReturnTo,
 } from "./validate.js";
 
@@ -82,7 +83,7 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
     let targetHost = prodHost;
     const target = readQuery(req, "target");
     if (target) {
-      if (!isAllowedPreviewOrigin(target, previewPattern)) {
+      if (!isAllowedTarget(target, previewPattern, options)) {
         await fail(
           res,
           req,
@@ -93,6 +94,16 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
         return;
       }
       targetHost = new URL(target).host;
+      if (!signingSecretFor(targetHost, options)) {
+        await fail(
+          res,
+          req,
+          { code: "alias_not_configured", step: "login" },
+          500,
+          "prodHandoffSecret is not configured",
+        );
+        return;
+      }
     }
     const csrf = randomBytes(16).toString("base64url");
     const codeVerifier = randomBytes(32).toString("base64url");
@@ -241,6 +252,17 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
       }
       return;
     }
+    const signingSecret = signingSecretFor(payload.targetHost, options);
+    if (!signingSecret) {
+      await fail(
+        res,
+        req,
+        { code: "alias_not_configured", step: "callback" },
+        500,
+        "prodHandoffSecret is not configured",
+      );
+      return;
+    }
     const token = signHandoff(
       {
         profile,
@@ -249,7 +271,7 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
         ttlSeconds: handoffTtl,
         now,
       },
-      options.handoffSecret,
+      signingSecret,
     );
     const handoffUrl = new URL(routes.handoff, `https://${payload.targetHost}`);
     handoffUrl.searchParams.set("t", token);
@@ -257,6 +279,18 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
   });
 
   app.get(routes.handoff, async (req, res) => {
+    const expectedTargetHost = req.get("host") ?? "";
+    const secret = acceptedSecretFor(expectedTargetHost, options);
+    if (!secret) {
+      await fail(
+        res,
+        req,
+        { code: "handoff_not_accepted", step: "handoff" },
+        404,
+        "not found",
+      );
+      return;
+    }
     const token = readQuery(req, "t");
     if (!token) {
       await fail(
@@ -268,7 +302,6 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
       );
       return;
     }
-    const expectedTargetHost = req.get("host") ?? "";
     try {
       const payload = verifyHandoff(
         {
@@ -277,7 +310,7 @@ export function mountEntraAuth(app: Express, options: MountOptions): void {
           now,
           markNonceUsed: (n, ttl) => nonceCache.markUsed(n, ttl),
         },
-        options.handoffSecret,
+        secret,
       );
       const returnTo = safeReturnTo(payload.returnTo);
       const override = await options.onLogin(payload.profile, req, returnTo);

@@ -27,6 +27,21 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("/\\evil.com")).toBe("/");
   });
 
+  it.each([
+    "/\t/evil.com",
+    "/\n/evil.com",
+    "/\r/evil.com",
+    "/\t\\evil.com",
+    "/ok\t/path",
+    "/\u0000/evil.com",
+  ])("rejects control characters: %j", (input) => {
+    expect(safeReturnTo(input)).toBe("/");
+  });
+
+  it("accepts percent-encoded control characters", () => {
+    expect(safeReturnTo("/x?q=a%09b")).toBe("/x?q=a%09b");
+  });
+
   it("accepts query and hash", () => {
     expect(safeReturnTo("/x?y=1#a")).toBe("/x?y=1#a");
   });
