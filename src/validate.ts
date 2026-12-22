@@ -1,14 +1,26 @@
+import { isProdAlias, type HandoffPolicyOptions } from "./policy.js";
+
 /**
  * Rejects anything that isn't a same-origin path.
  *
  * Accepts: `/`, `/some/path`, `/x?y=1`, `/x#anchor`.
- * Rejects: absolute URLs, protocol-relative (`//evil`), missing leading slash.
+ * Rejects: absolute URLs, protocol-relative (`//evil`), missing leading slash,
+ * and control characters. URL parsers strip tab, CR and LF, so `/\t/evil.com`
+ * would otherwise resolve as `//evil.com`.
  */
 export function safeReturnTo(input: string | undefined | null): string {
   if (!input || typeof input !== "string") return "/";
   if (!input.startsWith("/")) return "/";
   if (input.startsWith("//")) return "/";
   if (input.startsWith("/\\")) return "/";
+  if (/[\u0000-\u001f\u007f]/.test(input)) return "/";
+  // Backstop: ask the URL parser itself whether the path leaves the origin.
+  const base = "https://same-origin.invalid";
+  try {
+    if (new URL(input, base).origin !== base) return "/";
+  } catch {
+    return "/";
+  }
   return input;
 }
 
@@ -47,4 +59,17 @@ export function isAllowedPreviewOrigin(
   if (u.search || u.hash) return false;
   const origin = `${u.protocol}//${u.host}`;
   return pattern.test(origin);
+}
+
+/** A login may return to a matching preview, or to a configured prod alias. */
+export function isAllowedTarget(
+  target: string,
+  pattern: RegExp,
+  options: HandoffPolicyOptions,
+): boolean {
+  if (isAllowedPreviewOrigin(target, pattern)) return true;
+  return (
+    isAllowedPreviewOrigin(target, /^https:/) &&
+    isProdAlias(new URL(target).host, options)
+  );
 }

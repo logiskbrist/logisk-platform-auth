@@ -215,7 +215,10 @@ describe("next adapter — handleCallback", () => {
 describe("next adapter — handleHandoff", () => {
   it("full loop: prod callback → preview handoff → onLogin", async () => {
     const onLogin = vi.fn(async () => "/inbox");
-    const previewOptions = baseOptions({ onLogin });
+    const previewOptions = baseOptions({
+      onLogin,
+      prodAuthOrigin: `https://${PROD_HOST}`,
+    });
     const prodOptions = baseOptions();
     const state = encryptState(
       {
@@ -249,7 +252,7 @@ describe("next adapter — handleHandoff", () => {
   });
 
   it("rejects a handoff replayed to the wrong host", async () => {
-    const options = baseOptions();
+    const options = baseOptions({ prodAuthOrigin: `https://${PROD_HOST}` });
     const state = encryptState(
       {
         csrf: "c",

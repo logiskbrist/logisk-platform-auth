@@ -47,7 +47,9 @@ export interface MountOptions {
   redirectUri: string;
   /**
    * Origin (scheme + host, no path) of the prod pod, as previews should
-   * reach it. Preview-only: unset on prod pods.
+   * reach it. Required on preview pods, and must be unset on prod pods: it is
+   * what marks a pod as a preview, and only previews accept handoffs signed
+   * with `handoffSecret`.
    */
   prodAuthOrigin?: string;
   /**
@@ -55,6 +57,18 @@ export interface MountOptions {
    * OAuth state. Same value in every pod of the same app.
    */
   handoffSecret: string;
+  /**
+   * Extra hosts served by the prod pods, e.g. `["foo.apps.godtbrod.no"]`.
+   * Login started there bounces through the prod host and comes back as a
+   * handoff signed with `prodHandoffSecret`. Without both options, handoffs to
+   * those hosts are refused.
+   */
+  prodAliases?: string[];
+  /**
+   * Signing key for handoffs to `prodAliases`. Set it on prod pods ONLY, never
+   * on previews. Must differ from `handoffSecret`; ignored if it doesn't.
+   */
+  prodHandoffSecret?: string;
   routes?: Partial<RouteConfig>;
   scopes?: string[];
   onLogin: OnLogin;
@@ -152,6 +166,7 @@ export interface AuthErrorInfo {
   /**
    * Short machine-readable code — e.g. `state_expired`, `token_exchange`,
    * `handoff_host_mismatch`, `handoff_replay`, `target_origin_denied`,
+   * `handoff_not_accepted` (handoff sent to a prod host), `alias_not_configured`,
    * `entra_denied`, `no_email`. Stable enough to key off for custom UX.
    */
   code: string;

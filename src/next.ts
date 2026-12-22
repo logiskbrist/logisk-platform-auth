@@ -22,6 +22,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { HandoffError, signHandoff, verifyHandoff } from "./handoff.js";
 import { MemoryNonceCache } from "./nonce.js";
+import { acceptedSecretFor, signingSecretFor } from "./policy.js";
 import { decryptState, encryptState, StateError } from "./state.js";
 import type {
   AuthErrorInfo,
@@ -32,7 +33,7 @@ import type {
 } from "./types.js";
 import {
   defaultPreviewOriginPattern,
-  isAllowedPreviewOrigin,
+  isAllowedTarget,
   safeReturnTo,
 } from "./validate.js";
 
@@ -74,6 +75,10 @@ export interface NextMountOptions {
   redirectUri: string;
   prodAuthOrigin?: string;
   handoffSecret: string;
+  /** Extra hosts served by the prod pods. See `MountOptions.prodAliases`. */
+  prodAliases?: string[];
+  /** Prod pods only, never previews. See `MountOptions.prodHandoffSecret`. */
+  prodHandoffSecret?: string;
   routes?: Partial<RouteConfig>;
   scopes?: string[];
   onLogin: NextOnLogin;
@@ -218,7 +223,7 @@ export async function handleLogin(
   let targetHost = cfg.prodHost;
   const target = req.nextUrl.searchParams.get("target");
   if (target) {
-    if (!isAllowedPreviewOrigin(target, cfg.previewPattern)) {
+    if (!isAllowedTarget(target, cfg.previewPattern, options)) {
       return fail(
         options,
         req,
@@ -228,6 +233,15 @@ export async function handleLogin(
       );
     }
     targetHost = new URL(target).host;
+    if (!signingSecretFor(targetHost, options)) {
+      return fail(
+        options,
+        req,
+        { code: "alias_not_configured", step: "login" },
+        500,
+        "prodHandoffSecret is not configured",
+      );
+    }
   }
   const csrf = randomBytes(16).toString("base64url");
   const codeVerifier = randomBytes(32).toString("base64url");
@@ -376,6 +390,16 @@ export async function handleCallback(
       );
     }
   }
+  const signingSecret = signingSecretFor(payload.targetHost, options);
+  if (!signingSecret) {
+    return fail(
+      options,
+      req,
+      { code: "alias_not_configured", step: "callback" },
+      500,
+      "prodHandoffSecret is not configured",
+    );
+  }
   const token = signHandoff(
     {
       profile,
@@ -384,7 +408,7 @@ export async function handleCallback(
       ttlSeconds: cfg.handoffTtl,
       now: cfg.now,
     },
-    options.handoffSecret,
+    signingSecret,
   );
   const handoffUrl = new URL(cfg.routes.handoff, `https://${payload.targetHost}`);
   handoffUrl.searchParams.set("t", token);
@@ -396,6 +420,17 @@ export async function handleHandoff(
   options: NextMountOptions,
 ): Promise<NextResponse> {
   const cfg = resolve(options);
+  const expectedTargetHost = reqHost(req);
+  const secret = acceptedSecretFor(expectedTargetHost, options);
+  if (!secret) {
+    return fail(
+      options,
+      req,
+      { code: "handoff_not_accepted", step: "handoff" },
+      404,
+      "not found",
+    );
+  }
   const token = req.nextUrl.searchParams.get("t");
   if (!token) {
     return fail(
@@ -406,7 +441,6 @@ export async function handleHandoff(
       "missing handoff token",
     );
   }
-  const expectedTargetHost = reqHost(req);
   try {
     const payload = verifyHandoff(
       {
@@ -415,7 +449,7 @@ export async function handleHandoff(
         now: cfg.now,
         markNonceUsed: (n, ttl) => cfg.nonceCache.markUsed(n, ttl),
       },
-      options.handoffSecret,
+      secret,
     );
     const returnTo = safeReturnTo(payload.returnTo);
     const override = await options.onLogin(payload.profile, req, returnTo);
